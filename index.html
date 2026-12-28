@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Battle World Demo</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #07112b; overflow: hidden; font-family: system-ui, sans-serif; color: #fff; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: none; }
+  #load { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: #07112b; text-align: center; padding: 24px; box-sizing: border-box; }
+  h1 { margin: 0; font-size: clamp(32px, 6vw, 64px); font-style: italic; letter-spacing: 1px; }
+  h1 span { color: #ffd91f; }
+  #track { width: min(420px, 80vw); height: 14px; border-radius: 7px; background: #1c3260; overflow: hidden; }
+  #fill { width: 0; height: 100%; background: #ffd91f; }
+  #note { color: #a9bce0; min-height: 1.4em; max-width: 520px; line-height: 1.4; }
+</style>
+</head>
+<body>
+<canvas id="unity-canvas" tabindex="-1"></canvas>
+<div id="load"><h1>BATTLE <span>WORLD</span></h1><div id="track"><div id="fill"></div></div><div id="note">Loading…</div></div>
+<script>
+const FILES = {"data": {"size": 454988757, "type": "application/octet-stream", "parts": [{"url": "game/data00.bin", "raw": 24000000, "size": 21621067, "id": "68a2b0fc166a"}, {"url": "game/data01.bin", "raw": 24000000, "size": 21662580, "id": "76c18ae0e3f3"}, {"url": "game/data02.bin", "raw": 24000000, "size": 21541624, "id": "b94ba964bfa7"}, {"url": "game/data03.bin", "raw": 24000000, "size": 22120495, "id": "dadb9be7d5d4"}, {"url": "game/data04.bin", "raw": 24000000, "size": 22625759, "id": "423657007023"}, {"url": "game/data05.bin", "raw": 24000000, "size": 21056810, "id": "42c0b2749c3a"}, {"url": "game/data06.bin", "raw": 24000000, "size": 21528033, "id": "e27693e69dff"}, {"url": "game/data07.bin", "raw": 24000000, "size": 21539230, "id": "472613bf8dd2"}, {"url": "game/data08.bin", "raw": 24000000, "size": 21276176, "id": "3666aa356190"}, {"url": "game/data09.bin", "raw": 24000000, "size": 21887142, "id": "37786a9a7824"}, {"url": "game/data10.bin", "raw": 24000000, "size": 21495682, "id": "87af48e6503c"}, {"url": "game/data11.bin", "raw": 24000000, "size": 21805860, "id": "9cfbf4cae4a5"}, {"url": "game/data12.bin", "raw": 24000000, "size": 21647133, "id": "013149ede5c1"}, {"url": "game/data13.bin", "raw": 24000000, "size": 20360431, "id": "76228b8c21ce"}, {"url": "game/data14.bin", "raw": 24000000, "size": 20606660, "id": "281847a344c2"}, {"url": "game/data15.bin", "raw": 24000000, "size": 21145208, "id": "473572080d0b"}, {"url": "game/data16.bin", "raw": 24000000, "size": 21079036, "id": "29bec18c7734"}, {"url": "game/data17.bin", "raw": 24000000, "size": 22103822, "id": "cb33a25f530f"}, {"url": "game/data18.bin", "raw": 22988757, "size": 15134681, "id": "f6a6d5f02e8a"}]}, "wasm": {"size": 43430523, "type": "application/wasm", "parts": [{"url": "game/wasm00.bin", "raw": 24000000, "size": 7513866, "id": "674959132bc9"}, {"url": "game/wasm01.bin", "raw": 19430523, "size": 5284908, "id": "aaf95d78ca15"}]}};
+const CACHE = "battle-world-demo", AT_ONCE = 4;
+const note = document.getElementById("note"), fill = document.getElementById("fill");
+const all = [...FILES.data.parts, ...FILES.wasm.parts];
+const total = all.reduce((sum, p) => sum + p.size, 0);
+let got = 0;
+
+function show() {
+  fill.style.width = (got / total * 100).toFixed(1) + "%";
+  note.textContent = got < total ? `Loading… ${Math.round(got / 1e6)} / ${Math.round(total / 1e6)} MB` : "Starting…";
+}
+
+// Pieces stay in the browser, so a second visit does not download them again
+let store = null;
+const keyOf = part => new URL(part.url + "?v=" + part.id, location.href).href;
+const ready = (async () => {
+  try {
+    store = await caches.open(CACHE);
+    const wanted = new Set(all.map(keyOf));
+    for (const old of await store.keys()) if (!wanted.has(old.url)) await store.delete(old);
+  } catch { store = null; }
+})();
+
+async function piece(part) {
+  await ready;
+  const key = keyOf(part);
+  let packed = null;
+  try { const hit = store && await store.match(key); if (hit) packed = await hit.blob(); } catch {}
+  if (packed && packed.size === part.size) got += part.size;
+  else for (let attempt = 1; ; attempt++) {
+    let mine = 0;
+    try {
+      const answer = await fetchFile(key);
+      if (!answer.ok) throw new Error(part.url + ": " + answer.status);
+      const chunks = [], reader = answer.body.getReader();
+      for (let r; !(r = await reader.read()).done;) { chunks.push(r.value); mine += r.value.length; got += r.value.length; show(); }
+      if (mine !== part.size) throw new Error(part.url + " is incomplete");
+      packed = new Blob(chunks);
+      if (store) store.put(key, new Response(packed)).catch(() => {});
+      break;
+    } catch (error) {
+      got -= mine;
+      if (attempt === 3) throw error;
+      await new Promise(r => setTimeout(r, 1000 * attempt));
+    }
+  }
+  show();
+  return new Uint8Array(await new Response(packed.stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer());
+}
+
+// Unity asks for one whole file and gets the pieces one after the other, so they never lie in memory twice
+function joined(file) {
+  const waiting = [];
+  let next = 0;
+  const ahead = () => { while (waiting.length < AT_ONCE && next < file.parts.length) { const p = piece(file.parts[next++]); p.catch(() => {}); waiting.push(p); } };
+  return new Response(new ReadableStream({
+    async pull(control) {
+      ahead();
+      if (!waiting.length) return control.close();
+      control.enqueue(await waiting.shift());
+      ahead();
+    }
+  }, { highWaterMark: 0 }), { headers: { "Content-Type": file.type, "Content-Length": String(file.size) } });
+}
+
+const fetchFile = window.fetch.bind(window);
+window.fetch = (what, options) => {
+  const url = typeof what === "string" ? what : what.url || String(what);
+  if (url.endsWith("game/all.data")) return Promise.resolve(joined(FILES.data));
+  if (url.endsWith("game/all.wasm")) return Promise.resolve(joined(FILES.wasm));
+  return fetchFile(what, options);
+};
+
+// A browser may refuse to hold the mouse, for example right after ESC. The next click asks again, so no alert is needed.
+const holdMouse = Element.prototype.requestPointerLock;
+Element.prototype.requestPointerLock = function (...options) {
+  const asked = holdMouse.apply(this, options);
+  return asked && asked.catch ? asked.catch(error => console.log("Mouse not held: " + error.message)) : asked;
+};
+
+function fail(message) {
+  document.getElementById("load").style.display = "flex";
+  document.getElementById("track").style.display = "none";
+  note.textContent = message;
+}
+
+if (location.protocol === "file:") fail("Open this page from a web address, not as a file.");
+else if (/iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) fail("The demo needs a computer with a keyboard and a mouse.");
+else if (!document.createElement("canvas").getContext("webgl2") || !window.DecompressionStream) fail("This browser cannot run the demo. Please use a current Chrome, Edge or Firefox.");
+else {
+  show();
+  const script = document.createElement("script");
+  script.src = "game/loader.js";
+  script.onerror = () => fail("The game could not be loaded. Please reload the page.");
+  script.onload = () => createUnityInstance(document.getElementById("unity-canvas"), {
+    dataUrl: "game/all.data", codeUrl: "game/all.wasm", frameworkUrl: "game/framework.js",
+    streamingAssetsUrl: "StreamingAssets", companyName: "Battle World", productName: "Battle World Demo", productVersion: "0.1",
+    // As sharp as the screen, but never much more than Full HD, which would only cost speed
+    devicePixelRatio: Math.min(devicePixelRatio, Math.max(1, Math.sqrt(1920 * 1200 / (screen.width * screen.height)))),
+    showBanner: (text, kind) => { console.log(kind, text); if (kind === "error") fail(text); }
+  }).then(() => { document.getElementById("load").style.display = "none"; }).catch(error => { console.error(error); fail("The game could not start: " + error); });
+  document.body.appendChild(script);
+}
+</script>
+</body>
+</html>
